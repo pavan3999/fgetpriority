@@ -11,25 +11,28 @@
     <header>
       <div>
         <h1>fgetpriority</h1>
-        <p class="sub">按 caller → target 隐藏 getpriority / ioprio</p>
+        <p class="sub" data-i18n="sub">按 caller → target 隐藏 getpriority / ioprio</p>
       </div>
-      <span id="loaded" class="badge bad">检测中</span>
+      <div class="head-right">
+        <button id="lang" class="lang" type="button" data-i18n-title="langTitle" title="切换语言 / Switch language">English</button>
+        <span id="loaded" class="badge bad" data-i18n="loading">检测中</span>
+      </div>
     </header>
 
     <section class="card stats">
-      <div><span>规则</span><strong id="rules">-</strong></div>
-      <div><span>通配</span><strong id="wildcards">-</strong></div>
-      <div><span>Hook</span><strong id="hook">-</strong></div>
-      <div><span>来源</span><strong id="source">-</strong></div>
+      <div><span data-i18n="statRules">规则</span><strong id="rules">-</strong></div>
+      <div><span data-i18n="statWildcards">通配</span><strong id="wildcards">-</strong></div>
+      <div><span data-i18n="statHook">Hook</span><strong id="hook">-</strong></div>
+      <div><span data-i18n="statSource">来源</span><strong id="source">-</strong></div>
     </section>
 
     <section class="card">
       <div class="row">
-        <h2>规则</h2>
+        <h2 data-i18n="sectionRules">规则</h2>
         <span id="contract" class="muted"></span>
         <span id="hma" class="muted"></span>
       </div>
-      <p class="hint">
+      <p class="hint" data-i18n-html="hint">
         每行 <code>callerAppId targetAppId</code>；target 可为 <code>*</code>。
         只接受 10000–19999 的应用 ID；空表表示不隐藏。
         “HMA-OSS 同步”直接读取 HMA 配置生成规则。
@@ -37,12 +40,12 @@
       <textarea id="rulesText" spellcheck="false" autocomplete="off"
         placeholder="10123 10124&#10;10125 *"></textarea>
       <div class="actions">
-        <button id="apply" class="primary">应用手动规则</button>
-        <button id="syncHma">从 HMA-OSS 同步</button>
-        <button id="loadContract">从契约文件加载</button>
-        <button id="clear" class="danger">清空</button>
-        <button id="reload">重新加载 LKM</button>
-        <button id="refresh">刷新</button>
+        <button id="apply" class="primary" data-i18n="apply">应用手动规则</button>
+        <button id="syncHma" data-i18n="syncHma">从 HMA-OSS 同步</button>
+        <button id="loadContract" data-i18n="loadContract">从契约文件加载</button>
+        <button id="clear" class="danger" data-i18n="clear">清空</button>
+        <button id="reload" data-i18n="reload">重新加载 LKM</button>
+        <button id="refresh" data-i18n="refresh">刷新</button>
       </div>
       <p id="message" class="message" role="status"></p>
     </section>

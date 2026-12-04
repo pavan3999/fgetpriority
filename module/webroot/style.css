@@ -142,3 +142,6 @@ button.danger { color: var(--bad); }
   .stats { grid-template-columns: repeat(2, 1fr); }
   main { margin-top: 16px; }
 }
+.head-right { display: flex; align-items: center; gap: 8px; flex: none; }
+button.lang { padding: 5px 10px; border-radius: 999px; font-size: 12px; color: var(--muted); }
+button.lang:hover { color: var(--text); border-color: var(--muted); }
