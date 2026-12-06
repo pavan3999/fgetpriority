@@ -1,0 +1,297 @@
+name: Build 5.10.276 (android12-5.10)
+
+# Exact build for a 5.10.276-android12-5.10 kernel (the GKI LTS tip used by
+# FinaSU / SukiSU / BakaSU + SUSFS "generic" builds):
+#   - fetch the Android common-kernel tag instead of the DDK 5.10.252 tree
+#   - keep MODVERSIONS so symbol CRCs are computed from this exact source
+#   - build vmlinux for Module.symvers, then build the external fgetpriority module
+#   - verify vermagic and package a device-specific ZIP
+#
+# 5.10 computes CRCs with genksyms, not gendwarfksyms, so no DWARF is needed
+# here and GENDWARFKSYMS / EXTENDED_MODVERSIONS must stay off (they do not
+# exist before 6.13 and enabling them changes every CRC).
+
+on:
+  workflow_dispatch:
+    inputs:
+      localversion:
+        description: 'Kernel localversion, e.g. -android12-5.10 or -android12-5.10-4k'
+        required: true
+        default: '-android12-5.10'
+        type: string
+      source_tag:
+        description: 'Android common kernel tag (empty = use branch common-android12-5.10)'
+        required: false
+        default: 'android12-5.10.276_r00'
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-5.10.276-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  KERNEL_LOCALVERSION: ${{ github.event.inputs.localversion || '-android12-5.10' }}
+  SOURCE_TAG: ${{ github.event.inputs.source_tag || 'android12-5.10.276_r00' }}
+  EXPECT_SUBLEVEL: '276'
+  KMI: android12-5.10
+  # Empty but set: stops scripts/setlocalversion from appending "+".
+  LOCALVERSION: ''
+
+jobs:
+  kernel:
+    name: Build 5.10.276 ko
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    container:
+      image: ghcr.io/ylarod/ddk:android12-5.10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Host build tools
+        run: |
+          set -eux
+          if command -v apt-get >/dev/null 2>&1; then
+            apt-get update
+            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+              bc bison flex libssl-dev libelf-dev zlib1g-dev dwarves zstd perl git python3
+          fi
+          command -v bison
+          command -v flex
+
+      - name: Pick clang
+        id: clang
+        run: |
+          set -eux
+          # android12-5.10 is built with clang-r416183b; fall back to whatever
+          # the DDK image ships if that directory is not there.
+          if [ -d /opt/ddk/clang/clang-r416183b ]; then
+            CLANG_DIR=/opt/ddk/clang/clang-r416183b
+          else
+            CLANG_DIR="$(find /opt/ddk/clang -maxdepth 1 -mindepth 1 -type d | sort | head -n 1)"
+          fi
+          test -x "$CLANG_DIR/bin/clang"
+          "$CLANG_DIR/bin/clang" --version
+          echo "dir=$CLANG_DIR" >> "$GITHUB_OUTPUT"
+
+      - name: Fetch exact Android common kernel
+        run: |
+          set -eux
+          SRC="$GITHUB_WORKSPACE/.kernel"
+          rm -rf "$SRC"
+          mkdir -p "$SRC"
+          git -C "$SRC" init -q
+          if [ -n "$SOURCE_TAG" ]; then
+            if ! git -C "$SRC" fetch --depth 1 \
+              https://android.googlesource.com/kernel/common \
+              "refs/tags/${SOURCE_TAG}"; then
+              echo "tag ${SOURCE_TAG} not found; falling back to the LTS branch" >&2
+              git -C "$SRC" fetch --depth 1 \
+                https://android.googlesource.com/kernel/common \
+                common-android12-5.10
+            fi
+          else
+            git -C "$SRC" fetch --depth 1 \
+              https://android.googlesource.com/kernel/common \
+              common-android12-5.10
+          fi
+          git -C "$SRC" checkout -q FETCH_HEAD
+          git -C "$SRC" rev-parse HEAD
+          grep -E '^(VERSION|PATCHLEVEL|SUBLEVEL) =' "$SRC/Makefile"
+          SUB="$(sed -n 's/^SUBLEVEL = //p' "$SRC/Makefile")"
+          test "$SUB" = "$EXPECT_SUBLEVEL" || {
+            echo "expected sublevel $EXPECT_SUBLEVEL, got $SUB" >&2
+            exit 1
+          }
+          rm -rf "$SRC/.git"
+
+      - name: Configure GKI-compatible CRC build
+        run: |
+          set -eux
+          SRC="$GITHUB_WORKSPACE/.kernel"
+          OUT="$GITHUB_WORKSPACE/.out"
+          rm -rf "$OUT"
+          mkdir -p "$OUT"
+
+          if [ -f /opt/ddk/kdir/android12-5.10/.config ]; then
+            cp /opt/ddk/kdir/android12-5.10/.config "$OUT/.config"
+          else
+            make -C "$SRC" O="$OUT" gki_defconfig
+          fi
+
+          # Only clang is needed from the DDK image; free its 5.10.252 source
+          # and kdir so the build fits on the runner disk.
+          rm -rf /opt/ddk/src /opt/ddk/kdir || true
+
+          cd "$SRC"
+          scripts/config --file "$OUT/.config" --set-str LOCALVERSION "$KERNEL_LOCALVERSION"
+          scripts/config --file "$OUT/.config" --disable LOCALVERSION_AUTO
+          scripts/config --file "$OUT/.config" --disable WERROR
+          scripts/config --file "$OUT/.config" --disable MODULE_SIG_ALL
+
+          for sym in KASAN KASAN_HW_TAGS KASAN_VMALLOC KASAN_INLINE KASAN_OUTLINE KASAN_GENERIC KASAN_SW_TAGS; do
+            scripts/config --file "$OUT/.config" --disable "$sym"
+          done
+          scripts/config --file "$OUT/.config" --disable DEBUG_INFO_BTF
+          scripts/config --file "$OUT/.config" --disable DEBUG_INFO_BTF_MODULES
+
+          # 5.10 has no GENDWARFKSYMS: CRCs come from genksyms over the source.
+          scripts/config --file "$OUT/.config" --enable MODVERSIONS
+
+          make O="$OUT" olddefconfig
+          grep -E '^CONFIG_(LOCALVERSION|MODVERSIONS|CFI_CLANG|SHADOW_CALL_STACK|KALLSYMS|KPROBES|MODULES)=' "$OUT/.config" || true
+          grep -q '^# CONFIG_LOCALVERSION_AUTO is not set' "$OUT/.config"
+          for sym in MODULES MODVERSIONS KALLSYMS KPROBES; do
+            grep -q "^CONFIG_${sym}=y$" "$OUT/.config" || {
+              echo "required CONFIG_${sym}=y is missing" >&2
+              exit 1
+            }
+          done
+
+      - name: Build vmlinux and Module.symvers
+        run: |
+          set -eux
+          SRC="$GITHUB_WORKSPACE/.kernel"
+          OUT="$GITHUB_WORKSPACE/.out"
+          CLANG_DIR="${{ steps.clang.outputs.dir }}"
+          export PATH="$CLANG_DIR/bin:$PATH"
+          export LD_LIBRARY_PATH="$CLANG_DIR/lib:${LD_LIBRARY_PATH:-}"
+          export ARCH=arm64
+          export LLVM=1
+          export LLVM_IAS=1
+          export CROSS_COMPILE=aarch64-linux-gnu-
+          export CLANG_TRIPLE=aarch64-linux-gnu-
+          export LOCALVERSION=
+          df -h "$GITHUB_WORKSPACE"
+
+          make -C "$SRC" O="$OUT" -j"$(nproc)" vmlinux
+
+          # 5.10 writes Module.symvers directly; later trees split it out.
+          if [ ! -s "$OUT/Module.symvers" ] && [ -s "$OUT/vmlinux.symvers" ]; then
+            cp "$OUT/vmlinux.symvers" "$OUT/Module.symvers"
+          fi
+          test -s "$OUT/Module.symvers"
+          grep -E '(misc_register|proc_create_single_data|call_rcu|_printk)' "$OUT/Module.symvers" | head
+
+          KVER="$(make -s -C "$SRC" O="$OUT" kernelversion)"
+          RELEASE="$(cat "$OUT/include/config/kernel.release")"
+          echo "kernelversion=$KVER release=$RELEASE"
+          test "$RELEASE" = "${KVER}${KERNEL_LOCALVERSION}"
+
+          mkdir -p "$GITHUB_WORKSPACE/artifact"
+          cp "$OUT/Module.symvers" "$GITHUB_WORKSPACE/artifact/Module.symvers"
+          printf '%s\n' "$KVER" > "$GITHUB_WORKSPACE/artifact/kver"
+          printf '%s\n' "$RELEASE" > "$GITHUB_WORKSPACE/artifact/release"
+
+      - name: Build fgetpriority against 5.10.276
+        run: |
+          set -eux
+          SRC="$GITHUB_WORKSPACE/.kernel"
+          OUT="$GITHUB_WORKSPACE/.out"
+          CLANG_DIR="${{ steps.clang.outputs.dir }}"
+          export PATH="$CLANG_DIR/bin:$PATH"
+          export LD_LIBRARY_PATH="$CLANG_DIR/lib:${LD_LIBRARY_PATH:-}"
+          export ARCH=arm64
+          export LLVM=1
+          export LLVM_IAS=1
+          export CROSS_COMPILE=aarch64-linux-gnu-
+          export CLANG_TRIPLE=aarch64-linux-gnu-
+          export LOCALVERSION=
+
+          KVER="$(cat "$GITHUB_WORKSPACE/artifact/kver")"
+          EXPECTED="${KVER}${KERNEL_LOCALVERSION}"
+          make -C "$SRC" O="$OUT" M="$GITHUB_WORKSPACE/kernel" \
+            CONFIG_FGETPRIORITY=m modules
+          KO="$GITHUB_WORKSPACE/kernel/fgetpriority.ko"
+          test -f "$KO"
+          llvm-strip -d "$KO"
+          VM="$(strings "$KO" | grep -m1 '^vermagic=')"
+          EXPECTED_VM="vermagic=${EXPECTED}"
+          if grep -q '^CONFIG_SMP=y$' "$OUT/.config"; then
+            EXPECTED_VM="$EXPECTED_VM SMP"
+          fi
+          if grep -q '^CONFIG_PREEMPT_RT=y$' "$OUT/.config"; then
+            EXPECTED_VM="$EXPECTED_VM preempt_rt"
+          elif grep -q '^CONFIG_PREEMPT=y$' "$OUT/.config"; then
+            EXPECTED_VM="$EXPECTED_VM preempt"
+          fi
+          if grep -q '^CONFIG_MODULE_UNLOAD=y$' "$OUT/.config"; then
+            EXPECTED_VM="$EXPECTED_VM mod_unload"
+          fi
+          if grep -q '^CONFIG_MODVERSIONS=y$' "$OUT/.config"; then
+            EXPECTED_VM="$EXPECTED_VM modversions"
+          fi
+          EXPECTED_VM="$EXPECTED_VM aarch64"
+          echo "expected: $EXPECTED_VM"
+          echo "module:   $VM"
+          test "$VM" = "$EXPECTED_VM" || {
+            echo "vermagic mismatch" >&2
+            exit 1
+          }
+
+          strings "$KO" | grep -E '^(vermagic|license|name)=' | tee "$GITHUB_WORKSPACE/artifact/ko.txt"
+          cp "$KO" "$GITHUB_WORKSPACE/artifact/android12-5.10_arm64_fgetpriority.ko"
+
+      - name: Upload kernel artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ko-5.10.276
+          path: artifact/
+          if-no-files-found: error
+
+  package:
+    name: Package 5.10.276 ZIP
+    needs: kernel
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Host tests
+        run: sh tests/run_host_tests.sh
+
+      - name: Download ko
+        uses: actions/download-artifact@v8
+        with:
+          name: ko-5.10.276
+          path: module/ko
+
+      - name: Set up Android NDK
+        id: ndk
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r27c
+
+      - name: Build static helpers
+        run: |
+          set -eux
+          python3 tools/fgpctl/build.py --ndk "${{ steps.ndk.outputs.ndk-path }}"
+          python3 tools/hma-sync/build.py --ndk "${{ steps.ndk.outputs.ndk-path }}"
+          cp tools/fgpctl/fgpctl module/fgpctl
+          cp tools/hma-sync/fgp-hma module/fgp-hma
+          chmod 0755 module/fgpctl module/fgp-hma
+          ls -l module/ko module/fgpctl module/fgp-hma
+
+      - name: Package module ZIP
+        run: |
+          set -eux
+          KVER="$(cat module/ko/kver 2>/dev/null || echo 5.10.276)"
+          KVER="${KVER:-5.10.276}"
+          TAG="_${KVER}${KERNEL_LOCALVERSION}"
+          python3 tools/package_module.py --kmi android12-5.10 --tag "$TAG"
+          ZIP="$(ls -1 dist/fgetpriority_*${TAG}.zip)"
+          cat "$ZIP.sha256"
+          unzip -l "$ZIP"
+
+      - name: Upload ZIP
+        uses: actions/upload-artifact@v7
+        with:
+          name: fgetpriority-5.10.276
+          path: |
+            dist/fgetpriority_*.zip
+            dist/fgetpriority_*.zip.sha256
+          if-no-files-found: error

@@ -40,6 +40,12 @@ the module has CRCs and compares only the flags plus symbol CRCs. The
 `6.12.69-android16-6-g43b5ab7e247d-abogki561813157-4k` with `hook=raw`; rules
 and Duck Detector are still pending. See [docs/TEST-RESULTS.md](docs/TEST-RESULTS.md).
 
+`vermagic=` in `/proc/fgetpriority/status` and the WebUI is `UTS_RELEASE`
+compiled into the ko, i.e. the tree it was built against — not `uname -r`. A
+`5.10.252` ko loading on a `5.10.276` kernel is expected under modversions and
+is not a mismatch to fix by editing the string; rebuild against the real tree
+if you want the field to say `5.10.276`.
+
 ## Rules
 
 See [docs/FGP-RULES.md](docs/FGP-RULES.md). Minimal manual use:
@@ -130,6 +136,13 @@ make -C /opt/ddk/kdir/android16-6.12 M=$PWD/kernel CONFIG_FGETPRIORITY=m modules
 
 `pahole` (dwarves) must be on `PATH` for `CONFIG_DEBUG_INFO_BTF_MODULES`.
 `kernel/build_ddk.sh` builds all KMIs inside the DDK containers.
+
+The DDK trees are fixed versions (`android12-5.10` is 5.10.252). To build
+against a kernel that is newer than its DDK tree, use
+`.github/workflows/build-5.10.276.yml`: it fetches the `android12-5.10.276_r00`
+tag (or the `common-android12-5.10` branch tip), builds `vmlinux` for
+`Module.symvers`, then the module, verifies the vermagic and packages a ZIP for
+that exact kernel. `build-6.12.69.yml` does the same for `6.12.69`.
 
 Static helper:
 
