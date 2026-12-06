@@ -9,6 +9,10 @@ insmod fgetpriority.ko
 
 ```
 
+The module finds its symbols by rebuilding the kallsyms tables in memory
+(`resolver/`, from dere3046's kallrecon), so it does not need an exported
+`kallsyms_lookup_name` and does not read `/proc/kallsyms`.
+
 Usage (LKM, if above fails):
 ```shell
 #!/bin/sh
@@ -25,8 +29,11 @@ insmod fgetpriority.ko kallsyms_lookup_name_fn="$addr"
 Usage (built-in):
 - just compile it in :^)
 
+The `kallsyms_lookup_name_fn` parameter above is only a fallback for kernels
+where the in-memory scan gives up; it is no longer required.
+
 Compatibility:
 - CONFIG_ARM64=y
 - CONFIG_KALLSYMS=y
-- CONFIG_KALLSYMS_ALL=y (if used as LKM)
+- CONFIG_KALLSYMS_ALL=y (fallback path only)
 
