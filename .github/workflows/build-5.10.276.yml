@@ -29,6 +29,11 @@ on:
         required: true
         default: '276'
         type: string
+      publish_release:
+        description: 'Also attach the ZIP to a GitHub release (lkm-<kernel>), not just the run artifacts'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -385,3 +390,56 @@ jobs:
             dist/fgetpriority_*.zip
             dist/fgetpriority_*.zip.sha256
           if-no-files-found: error
+
+  release:
+    name: Publish release
+    needs: package
+    # artifacts expire and need a login; a release is the stable, linkable copy
+    if: ${{ github.event.inputs.publish_release == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Download ZIP
+        uses: actions/download-artifact@v8
+        with:
+          name: fgetpriority-5.10.276
+          path: dist
+
+      - name: Create or update the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eux
+          cd dist
+          ls -l
+          ZIP="$(ls -1 fgetpriority_*.zip | head -n1)"
+          SHA="${ZIP}.sha256"
+          # one release per kernel line: re-running replaces the assets
+          TAG="lkm-$(printf '%s' "$ZIP" | sed -E 's/^fgetpriority_v[0-9.]+_//; s/\.zip$//')"
+          MODVER="$(printf '%s' "$ZIP" | sed -E 's/^fgetpriority_(v[0-9.]+)_.*/\1/')"
+          KVER="$(printf '%s' "$TAG" | sed -E 's/^lkm-//')"
+          NOTES="$(cat <<EOF
+          Built by [\`$GITHUB_WORKFLOW\`](https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID) from \`$GITHUB_SHA\`.
+
+          | | |
+          |---|---|
+          | module | $MODVER |
+          | kernel | $KVER |
+          | ko | \`android12-5.10_arm64_fgetpriority.ko\` |
+          | sha256 | \`$(cut -d' ' -f1 "$SHA")\` |
+
+          Flash with KernelSU Next, then reboot. This build only loads on a
+          $KVER kernel; other kernels need their own build.
+          EOF
+          )"
+          echo "$NOTES"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ZIP" "$SHA" --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "fgetpriority $MODVER ($KVER)" --notes "$NOTES"
+          else
+            gh release create "$TAG" "$ZIP" "$SHA" --repo "$GITHUB_REPOSITORY" \
+              --title "fgetpriority $MODVER ($KVER)" --notes "$NOTES"
+          fi
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY"
