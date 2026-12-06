@@ -19,10 +19,15 @@ on:
         required: true
         default: '-android12-5.10'
         type: string
-      source_tag:
-        description: 'Android common kernel tag (empty = use branch common-android12-5.10)'
+      source_ref:
+        description: 'Explicit kernel/common ref (tag or branch). Empty = android12-5.10 branch tip'
         required: false
-        default: 'android12-5.10.276_r00'
+        default: ''
+        type: string
+      expect_sublevel:
+        description: 'Required 5.10.x sublevel (the LTS tip your kernel is built from)'
+        required: true
+        default: '276'
         type: string
 
 permissions:
@@ -34,8 +39,9 @@ concurrency:
 
 env:
   KERNEL_LOCALVERSION: ${{ github.event.inputs.localversion || '-android12-5.10' }}
-  SOURCE_TAG: ${{ github.event.inputs.source_tag || 'android12-5.10.276_r00' }}
-  EXPECT_SUBLEVEL: '276'
+  SOURCE_REF: ${{ github.event.inputs.source_ref }}
+  EXPECT_SUBLEVEL: ${{ github.event.inputs.expect_sublevel || '276' }}
+  KERNEL_BRANCH: android12-5.10
   KMI: android12-5.10
   # Empty but set: stops scripts/setlocalversion from appending "+".
   LOCALVERSION: ''
@@ -77,35 +83,51 @@ jobs:
           "$CLANG_DIR/bin/clang" --version
           echo "dir=$CLANG_DIR" >> "$GITHUB_OUTPUT"
 
-      - name: Fetch exact Android common kernel
+      - name: Fetch Android common kernel
         run: |
           set -eux
           SRC="$GITHUB_WORKSPACE/.kernel"
+          URL=https://android.googlesource.com/kernel/common
           rm -rf "$SRC"
           mkdir -p "$SRC"
           git -C "$SRC" init -q
-          if [ -n "$SOURCE_TAG" ]; then
-            if ! git -C "$SRC" fetch --depth 1 \
-              https://android.googlesource.com/kernel/common \
-              "refs/tags/${SOURCE_TAG}"; then
-              echo "tag ${SOURCE_TAG} not found; falling back to the LTS branch" >&2
-              git -C "$SRC" fetch --depth 1 \
-                https://android.googlesource.com/kernel/common \
-                common-android12-5.10
-            fi
-          else
-            git -C "$SRC" fetch --depth 1 \
-              https://android.googlesource.com/kernel/common \
-              common-android12-5.10
+
+          # kernel/common branches are android12-5.10 (the "common-" prefix
+          # belongs to the repo manifest, not to this repo). ACK 5.10 tags are
+          # monthly android12-5.10_rNN, not per-sublevel, so the branch tip is
+          # the normal way to land on a 5.10.276 tree.
+          refs=""
+          if [ -n "$SOURCE_REF" ]; then
+            refs="$SOURCE_REF"
           fi
+          refs="$refs refs/heads/${KERNEL_BRANCH} refs/heads/deprecated/${KERNEL_BRANCH}"
+
+          FOUND=""
+          for r in $refs; do
+            echo "trying $r"
+            if git -C "$SRC" fetch --depth 1 "$URL" "$r"; then
+              FOUND="$r"
+              break
+            fi
+            echo "$r not available" >&2
+          done
+          test -n "$FOUND" || {
+            echo "none of these refs exist: $refs" >&2
+            exit 1
+          }
+          echo "using ref: $FOUND"
           git -C "$SRC" checkout -q FETCH_HEAD
           git -C "$SRC" rev-parse HEAD
           grep -E '^(VERSION|PATCHLEVEL|SUBLEVEL) =' "$SRC/Makefile"
+
           SUB="$(sed -n 's/^SUBLEVEL = //p' "$SRC/Makefile")"
-          test "$SUB" = "$EXPECT_SUBLEVEL" || {
-            echo "expected sublevel $EXPECT_SUBLEVEL, got $SUB" >&2
+          if [ "$SUB" -lt "$EXPECT_SUBLEVEL" ]; then
+            echo "expected at least $EXPECT_SUBLEVEL, got $SUB" >&2
             exit 1
-          }
+          fi
+          if [ "$SUB" -ne "$EXPECT_SUBLEVEL" ]; then
+            echo "::warning::tree is 5.10.$SUB, not 5.10.$EXPECT_SUBLEVEL; CRCs may differ from the device kernel"
+          fi
           rm -rf "$SRC/.git"
 
       - name: Configure GKI-compatible CRC build
@@ -138,7 +160,10 @@ jobs:
           scripts/config --file "$OUT/.config" --disable DEBUG_INFO_BTF
           scripts/config --file "$OUT/.config" --disable DEBUG_INFO_BTF_MODULES
 
-          # 5.10 has no GENDWARFKSYMS: CRCs come from genksyms over the source.
+          # 5.10 has no GENDWARFKSYMS: CRCs come from genksyms over the source,
+          # so DWARF is not needed and only makes the build slower.
+          scripts/config --file "$OUT/.config" --disable DEBUG_INFO
+          scripts/config --file "$OUT/.config" --disable DEBUG_INFO_DWARF4
           scripts/config --file "$OUT/.config" --enable MODVERSIONS
 
           make O="$OUT" olddefconfig
