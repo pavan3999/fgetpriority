@@ -245,6 +245,30 @@ jobs:
           printf '%s\n' "$KVER" > "$GITHUB_WORKSPACE/artifact/kver"
           printf '%s\n' "$RELEASE" > "$GITHUB_WORKSPACE/artifact/release"
 
+      - name: Prepare external module build
+        run: |
+          set -eux
+          SRC="$GITHUB_WORKSPACE/.kernel"
+          OUT="$GITHUB_WORKSPACE/.out"
+          CLANG_DIR="${{ steps.clang.outputs.dir }}"
+          export PATH="$CLANG_DIR/bin:$PATH"
+          export LD_LIBRARY_PATH="$CLANG_DIR/lib:${LD_LIBRARY_PATH:-}"
+          export ARCH=arm64
+          export LLVM=1
+          export LLVM_IAS=1
+          export CROSS_COMPILE=aarch64-linux-gnu-
+          export CLANG_TRIPLE=aarch64-linux-gnu-
+          export LOCALVERSION=
+
+          # `make vmlinux` does not generate scripts/module.lds; the external
+          # module link step needs it, so prepare the tree for modules first.
+          make -C "$SRC" O="$OUT" modules_prepare
+          if [ ! -f "$OUT/scripts/module.lds" ]; then
+            make -C "$SRC" O="$OUT" scripts/module.lds
+          fi
+          test -f "$OUT/scripts/module.lds"
+          test -s "$OUT/Module.symvers"
+
       - name: Build fgetpriority against 5.10.276
         run: |
           set -eux
