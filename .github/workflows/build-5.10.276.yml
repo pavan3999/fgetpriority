@@ -291,7 +291,14 @@ jobs:
           KO="$GITHUB_WORKSPACE/kernel/fgetpriority.ko"
           test -f "$KO"
           llvm-strip -d "$KO"
-          VM="$(strings "$KO" | grep -m1 '^vermagic=')"
+          # The ko also carries the literal "vermagic=%s" format string, so
+          # anchor on a digit after the '=' (same rule package_module.py uses).
+          VM="$(strings "$KO" | grep -E '^vermagic=[0-9]' | head -n1)"
+          if [ -z "$VM" ]; then
+            echo "no vermagic=... string found; vermagic-ish strings:" >&2
+            strings "$KO" | grep -i vermagic >&2 || true
+            exit 1
+          fi
           EXPECTED_VM="vermagic=${EXPECTED}"
           if grep -q '^CONFIG_SMP=y$' "$OUT/.config"; then
             EXPECTED_VM="$EXPECTED_VM SMP"
