@@ -88,47 +88,81 @@ jobs:
           set -eux
           SRC="$GITHUB_WORKSPACE/.kernel"
           URL=https://android.googlesource.com/kernel/common
+          MURL=https://android.googlesource.com/kernel/manifest
           rm -rf "$SRC"
           mkdir -p "$SRC"
           git -C "$SRC" init -q
 
-          # kernel/common branches are android12-5.10 (the "common-" prefix
-          # belongs to the repo manifest, not to this repo). ACK 5.10 tags are
-          # monthly android12-5.10_rNN, not per-sublevel, so the branch tip is
-          # the normal way to land on a 5.10.276 tree.
-          refs=""
+          # android12-5.10 is the ASB branch and sits on an older sublevel than
+          # the LTS one; the device kernel comes from the "-lts" manifest. Try a
+          # ref, keep it only if it is at least the expected sublevel.
+          try_ref() {
+            r="$1"
+            echo "trying $r"
+            if ! git -C "$SRC" fetch --depth 1 "$URL" "$r"; then
+              echo "  $r not available" >&2
+              return 1
+            fi
+            git -C "$SRC" checkout -q -f FETCH_HEAD
+            s="$(sed -n 's/^SUBLEVEL = //p' "$SRC/Makefile")"
+            echo "  $r -> 5.10.${s:-?}"
+            if [ "${s:-0}" -ge "$EXPECT_SUBLEVEL" ]; then
+              return 0
+            fi
+            echo "  older than 5.10.$EXPECT_SUBLEVEL" >&2
+            return 1
+          }
+
+          # The GKI manifest pins the exact kernel/common revision the device
+          # kernel was built from, which is the best CRC match available.
+          cands=""
+          for mb in "common-${KERNEL_BRANCH}-lts" "common-${KERNEL_BRANCH}"; do
+            rm -rf "$GITHUB_WORKSPACE/.manifest"
+            if git clone -q --depth 1 -b "$mb" "$MURL" "$GITHUB_WORKSPACE/.manifest" 2>/dev/null; then
+              REV="$(cat "$GITHUB_WORKSPACE/.manifest/"*.xml 2>/dev/null | tr '\n' ' ' \
+                | sed 's/<project/\n<project/g' \
+                | grep 'name="kernel/common"' \
+                | sed -n 's/.*revision="\([^"]*\)".*/\1/p' \
+                | head -n1)"
+              if [ -z "$REV" ]; then
+                REV="$(cat "$GITHUB_WORKSPACE/.manifest/"*.xml 2>/dev/null | tr '\n' ' ' \
+                  | sed -n 's/.*<default[^>]*revision="\([^"]*\)".*/\1/p' | head -n1)"
+              fi
+              echo "manifest $mb -> kernel/common revision '${REV}'"
+              if [ -n "$REV" ]; then
+                cands="$REV"
+              fi
+              break
+            fi
+            echo "manifest branch $mb not available" >&2
+          done
+
           if [ -n "$SOURCE_REF" ]; then
-            refs="$SOURCE_REF"
+            cands="$SOURCE_REF $cands"
           fi
-          refs="$refs refs/heads/${KERNEL_BRANCH} refs/heads/deprecated/${KERNEL_BRANCH}"
+          cands="$cands refs/heads/${KERNEL_BRANCH}-lts refs/heads/${KERNEL_BRANCH} refs/heads/deprecated/${KERNEL_BRANCH}-lts refs/heads/deprecated/${KERNEL_BRANCH}"
 
           FOUND=""
-          for r in $refs; do
-            echo "trying $r"
-            if git -C "$SRC" fetch --depth 1 "$URL" "$r"; then
+          for r in $cands; do
+            if try_ref "$r"; then
               FOUND="$r"
               break
             fi
-            echo "$r not available" >&2
           done
           test -n "$FOUND" || {
-            echo "none of these refs exist: $refs" >&2
+            echo "no ref at or above 5.10.$EXPECT_SUBLEVEL; tried: $cands" >&2
             exit 1
           }
+
           echo "using ref: $FOUND"
-          git -C "$SRC" checkout -q FETCH_HEAD
           git -C "$SRC" rev-parse HEAD
           grep -E '^(VERSION|PATCHLEVEL|SUBLEVEL) =' "$SRC/Makefile"
 
           SUB="$(sed -n 's/^SUBLEVEL = //p' "$SRC/Makefile")"
-          if [ "$SUB" -lt "$EXPECT_SUBLEVEL" ]; then
-            echo "expected at least $EXPECT_SUBLEVEL, got $SUB" >&2
-            exit 1
-          fi
           if [ "$SUB" -ne "$EXPECT_SUBLEVEL" ]; then
             echo "::warning::tree is 5.10.$SUB, not 5.10.$EXPECT_SUBLEVEL; CRCs may differ from the device kernel"
           fi
-          rm -rf "$SRC/.git"
+          rm -rf "$SRC/.git" "$GITHUB_WORKSPACE/.manifest"
 
       - name: Configure GKI-compatible CRC build
         run: |
