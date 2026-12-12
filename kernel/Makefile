@@ -1,7 +1,13 @@
 # NOTE: unity build. single unit.
 
 obj-$(CONFIG_FGETPRIORITY) += fgetpriority.o
-fgetpriority-y := main.o
+fgetpriority-y := main.o \
+	resolver/lib/core.o resolver/lib/access.o resolver/lib/discover.o \
+	resolver/lib/symbol.o resolver/lib/slide.o resolver/lib/fastboot.o \
+	resolver/lib/hint.o resolver/lib/variant.o resolver/lib/anchor.o
+
+# kallrecon: in-memory kallsyms resolver, built as its own objects
+ccflags-y += -I$(src)/resolver/lib
 
 # CFLAGS_main.o += -Weverything
 # CFLAGS_main.o += $(call cc-option, -Wno-unsafe-buffer-usage)

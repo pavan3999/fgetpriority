@@ -36,22 +36,44 @@ static __nocfi u32 __aarch64_insn_gen_branch_imm(unsigned long pc, unsigned long
 }
 #define aarch64_insn_gen_branch_imm __aarch64_insn_gen_branch_imm
 
+#include "core.h"
+#include "hint.h"
+
+/*
+ * Symbol lookup.
+ *
+ * kallrecon rebuilds the kallsyms tables from kernel memory and does the
+ * name -> address walk itself, so neither an exported kallsyms_lookup_name nor
+ * a readable /proc/kallsyms is required. The module parameter is kept as a
+ * fallback for the kernels where the scan fails, which is what the installer
+ * used to depend on exclusively.
+ */
 static uintptr_t kallsyms_lookup_name_fn = 0x0;
-static __nocfi unsigned long __kallsyms_lookup_name(const char *name)
+
+static __nocfi unsigned long kr_name_to_addr(const char *name)
 {
-	assume(!!kallsyms_lookup_name_fn);
-	return ((typeof (__kallsyms_lookup_name) *)kallsyms_lookup_name_fn)(name);
+	unsigned long addr;
+
+	if (kallrecon_klp) {
+		addr = kallrecon_klp(name);
+		if (addr)
+			return addr;
+	}
+
+	if (kallsyms_lookup_name_fn)
+		return ((unsigned long (*)(const char *))kallsyms_lookup_name_fn)(name);
+
+	return 0;
 }
-#define kallsyms_lookup_name __kallsyms_lookup_name
+#define kallsyms_lookup_name kr_name_to_addr
 
 /**
- * user suppliable kallsyms_lookup_name address
+ * optional, fallback only: address of kallsyms_lookup_name
  *
- * kind of needed on KP users. kernel addresses are shifted hugely.
- * I'm not scanning shit that huge.
+ * only consulted when the in-memory resolver cannot find the tables.
  */
 module_param(kallsyms_lookup_name_fn, ulong, 0000);
-MODULE_PARM_DESC(kallsyms_lookup_name_fn, "kallsyms_lookup_name symaddr");
+MODULE_PARM_DESC(kallsyms_lookup_name_fn, "kallsyms_lookup_name symaddr (fallback only)");
 
 /**
  *  kallsyms_lookup_size_offset from sprint_symbol actually
@@ -184,12 +206,30 @@ static int resolve_init_user_ns(void);
 
 static int bootstrap_module(void)
 {
+	/* preferred path: reconstruct kallsyms from kernel memory */
+	find_kallsyms_base();
+	if (!klnum_val || !kallrecon_klp) {
+		const struct kallrecon_hint hint = {
+			.scan_back = 0x800000,
+		};
+
+		pr_info("kallrecon: scan failed (%d), retrying with 8MB range\n",
+			kallrecon_fail_reason());
+		kallrecon_supply(&hint);
+		if (!kallrecon_retry() || !klnum_val || !kallrecon_klp) {
+			pr_warn("kallrecon: retry failed (%d), falling back\n",
+				kallrecon_fail_reason());
+			kallrecon_klp = NULL;
+			goto legacy;
+		}
+	}
+	pr_info("kallrecon: kallsyms resolved from memory\n");
+	goto resolve;
+
+legacy:
 	/**
-	 * holy fucking shit. KP shifts the kernel so much that
-	 * it is unplausible to scan at this point. reee
-	 *
-	 * this serves as a fallback for now.
-	 * will out figure shit later. (261105)
+	 * fallback: user supplied address, or the radiating scan from
+	 * sprint_symbol. kept for kernels where the resolver gives up.
 	 */
 	if (!kallsyms_lookup_name_fn)
 		goto bootstrap;
