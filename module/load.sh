@@ -55,6 +55,28 @@ fgp_source_mode() {
 	esac
 }
 
+# insmod with a hard timeout, output appended to the load log
+fgp_insmod() {
+	if command -v timeout >/dev/null 2>&1; then
+		timeout 30 "$@" >>"$FGP_LOG" 2>&1 || true
+	else
+		"$@" >>"$FGP_LOG" 2>&1 || true
+	fi
+}
+
+# kallsyms_lookup_name address from /proc/kallsyms, empty when hidden
+fgp_kallsyms_addr() {
+	old_restrict=$(cat /proc/sys/kernel/kptr_restrict 2>/dev/null)
+	if [ -n "$old_restrict" ]; then
+		echo 1 >/proc/sys/kernel/kptr_restrict 2>/dev/null
+	fi
+	addr=$(grep ' kallsyms_lookup_name$' /proc/kallsyms 2>/dev/null | head -n 1 | awk '{print "0x"$1}')
+	if [ -n "$old_restrict" ]; then
+		echo "$old_restrict" >/proc/sys/kernel/kptr_restrict 2>/dev/null
+	fi
+	printf '%s\n' "$addr"
+}
+
 fgp_load() {
 	if [ -e "$FGP_STORE/disable_load" ]; then
 		fgp_log "disabled by $FGP_STORE/disable_load"
@@ -68,34 +90,29 @@ fgp_load() {
 		return 1
 	fi
 
-	old_restrict=$(cat /proc/sys/kernel/kptr_restrict 2>/dev/null)
-	if [ -n "$old_restrict" ]; then
-		echo 1 >/proc/sys/kernel/kptr_restrict 2>/dev/null
-	fi
-	addr=$(grep ' kallsyms_lookup_name$' /proc/kallsyms 2>/dev/null | head -n 1 | awk '{print "0x"$1}')
-	if [ -n "$old_restrict" ]; then
-		echo "$old_restrict" >/proc/sys/kernel/kptr_restrict 2>/dev/null
-	fi
+	# The module resolves kallsyms from kernel memory by itself, so try it
+	# with no help first; the address is only fetched if that fails.
+	how=resolver
+	fgp_insmod insmod "$FGP_KO"
 
-	set -- insmod "$FGP_KO"
-	[ -z "$addr" ] || set -- "$@" kallsyms_lookup_name_fn="$addr"
-	if command -v timeout >/dev/null 2>&1; then
-		timeout 30 "$@" >>"$FGP_LOG" 2>&1 || true
-	else
-		"$@" >>"$FGP_LOG" 2>&1 || true
+	addr=
+	if ! fgp_loaded; then
+		addr=$(fgp_kallsyms_addr)
+		if [ -n "$addr" ]; then
+			fgp_insmod insmod "$FGP_KO" kallsyms_lookup_name_fn="$addr"
+			fgp_loaded && how="module_param"
+		fi
 	fi
 	if ! fgp_loaded && command -v ksud >/dev/null 2>&1; then
-		set -- ksud insmod "$FGP_KO"
-		[ -z "$addr" ] || set -- "$@" kallsyms_lookup_name_fn="$addr"
-		if command -v timeout >/dev/null 2>&1; then
-			timeout 30 "$@" >>"$FGP_LOG" 2>&1 || true
-		else
-			"$@" >>"$FGP_LOG" 2>&1 || true
+		fgp_insmod ksud insmod "$FGP_KO"
+		if [ -n "$addr" ]; then
+			fgp_insmod ksud insmod "$FGP_KO" kallsyms_lookup_name_fn="$addr"
+			fgp_loaded && how="module_param"
 		fi
 	fi
 
 	if fgp_loaded; then
-		fgp_log "loaded ${addr:-without kallsyms address}"
+		fgp_log "loaded via ${how}"
 		return 0
 	fi
 	fgp_log "load failed (see dmesg for fgetpriority)"
