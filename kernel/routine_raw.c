@@ -37,6 +37,14 @@ KEEP_SYMBOL_NO_TAIL struct user_struct *gphook_find_user(kuid_t uid)
 	// we can actually return early if we want to
 	// but, this makes sure everything does the same work.
 	struct user_struct *ret = gphook_find_user(uid);
+
+	/*
+	 * Keep the call and the check ordered: without the barrier LTO is free
+	 * to move the should-hide test across the find_user call, which shows
+	 * up as a detection. From chenen-droid, via upstream.
+	 */
+	asm volatile("" : "+r"(ret));
+
 	if (fgp_should_hide(*(int *)&uid)) {
 		gp_free_uid(ret);
 		return nullptr;
